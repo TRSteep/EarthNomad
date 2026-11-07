@@ -84,6 +84,9 @@ var ui = CanvasLayer.new()
 var title_label: Label
 var detail_label: Label
 var clock_label: Label
+var time_heading: Label
+var reset_time_button: Button
+var galactic_speed_select: OptionButton
 var frame_label: Label
 var pause_button: Button
 var select_buttons: Array[Button] = []
@@ -124,6 +127,8 @@ func _ready():
 	settings_timer.timeout.connect(_save_display_settings)
 	add_child(settings_timer)
 	DisplayServer.window_set_title("EarthNomad · Solar Odyssey · v" + str(ProjectSettings.get_setting("application/config/version")))
+	if DisplayServer.has_feature(DisplayServer.FEATURE_ICON):
+		DisplayServer.set_icon(load("res://assets/icon.png").get_image())
 	initial_energy = sim.energy()
 	_build_environment()
 	_build_bodies()
@@ -801,7 +806,9 @@ func _draw_moon_trails():
 	moon_trail_instance.material_override = _line_material()
 
 func _process(delta: float):
-	if playing:
+	if galactic_map:
+		galactic_orbit.advance_preview(delta)
+	elif playing:
 		sim.pending += minf(delta,0.1)*SPEEDS[speed_index]
 		var iterations = 0
 		while sim.pending >= Physics.STEP and iterations < 64:
@@ -825,7 +832,6 @@ func _process(delta: float):
 			get_tree().quit()
 
 func _update_camera(delta: float):
-	galactic_orbit.local_arc.visible = galaxy and not galactic_map
 	galactic_orbit.map_root.visible = galactic_map
 	if galactic_map:
 		distance = lerpf(distance,target_distance,1.0-exp(-delta*8.0))
@@ -865,8 +871,6 @@ func _update_camera(delta: float):
 	# Build from a unit direction: look_at(position) treats sub-1e-5 separations
 	# as coincident, which otherwise breaks physical-scale Phobos/Deimos views.
 	camera.basis = Basis.looking_at(-direction,Vector3.UP)
-	if galaxy:
-		galactic_orbit.update_local(bodies[0].position,sim.elapsed+sim.pending,SCALE*_interplanet_scale(),maxf(distance*4.0,1.0))
 
 func _place_label(label: Label3D, anchor: Vector3, radius: float):
 	var depth = maxf(-camera.to_local(anchor).z,0.000000001)
@@ -980,6 +984,7 @@ func _set_galactic_map(enabled: bool):
 	if enabled:
 		flight_camera = {"distance":distance,"target_distance":target_distance,"yaw":yaw,"pitch":pitch}
 		galactic_map = true
+		galactic_orbit.set_solar_state(sim,COLORS)
 		_fit_galactic_map()
 	else:
 		galactic_map = false
@@ -988,7 +993,7 @@ func _set_galactic_map(enabled: bool):
 		yaw = flight_camera.yaw
 		pitch = flight_camera.pitch
 	galactic_map_button.set_pressed_no_signal(galactic_map)
-	galactic_map_button.text = "К Солнечной системе" if galactic_map else "Орбита Солнца"
+	galactic_map_button.text = "К Солнечной системе" if galactic_map else "Галактический обзор"
 	galactic_caption.visible = galactic_map
 	size_panel.visible = not galactic_map
 	_update_bodies()
@@ -1005,6 +1010,9 @@ func _toggle_scale():
 	_set_scale_mode(not actual_size)
 
 func _reset():
+	if galactic_map:
+		galactic_orbit.reset_preview()
+		return
 	var old_radius = _focus_radius()
 	var old_scale = _interplanet_scale()
 	_restore_default_sizes()
@@ -1024,6 +1032,9 @@ func _reset():
 	_refresh_paths()
 
 func _toggle_pause():
+	if galactic_map:
+		galactic_orbit.preview_playing = not galactic_orbit.preview_playing
+		return
 	playing = not playing
 	pause_button.text = "Ⅱ  Пауза" if playing else "▶  Продолжить"
 
@@ -1154,7 +1165,7 @@ func _build_ui():
 	frame_label = _label("",14,Color("7fd0cd"))
 	frame_label.position = Vector2(610,35)
 	root.add_child(frame_label)
-	galactic_map_button = _button("Орбита Солнца",_toggle_galactic_map)
+	galactic_map_button = _button("Галактический обзор",_toggle_galactic_map)
 	galactic_map_button.position = Vector2(610,62)
 	galactic_map_button.custom_minimum_size.x = 220
 	galactic_map_button.toggle_mode = true
@@ -1162,7 +1173,7 @@ func _build_ui():
 	galactic_legend = _label("━ Орбита Солнца",13,GalacticOrbit.ORBIT_COLOR)
 	galactic_legend.position = Vector2(846,76)
 	root.add_child(galactic_legend)
-	galactic_caption = _label("Галактический масштаб · Маркеры условные\nФиолетовая — орбита Солнца · ≈26 000 св. лет · ≈230 млн лет",14,Color("a9bfd0"))
+	galactic_caption = _label("Галактический масштаб · Планетные орбиты увеличены\nПолный оборот — ≈230 млн лет · Галактическое время отдельно",14,Color("a9bfd0"))
 	galactic_caption.position = Vector2(320,702)
 	galactic_caption.visible = false
 	root.add_child(galactic_caption)
@@ -1248,7 +1259,8 @@ func _build_ui():
 	var time_box = VBoxContainer.new()
 	time_box.custom_minimum_size.x = 310
 	row.add_child(time_box)
-	time_box.add_child(_label("ВРЕМЯ СИМУЛЯЦИИ · UTC ≈ TDB",11,Color("73929f")))
+	time_heading = _label("ВРЕМЯ СИМУЛЯЦИИ · UTC ≈ TDB",11,Color("73929f"))
+	time_box.add_child(time_heading)
 	clock_label = _label("",21)
 	time_box.add_child(clock_label)
 	pause_button = _button("Ⅱ  Пауза",_toggle_pause)
@@ -1259,7 +1271,15 @@ func _build_ui():
 	speed_select.select(speed_index)
 	speed_select.item_selected.connect(func(index): speed_index = index)
 	row.add_child(speed_select)
-	row.add_child(_button("↺  25.10.2026",_reset))
+	galactic_speed_select = OptionButton.new()
+	for caption in ["1 млн лет / сек","5 млн лет / сек","10 млн лет / сек"]:
+		galactic_speed_select.add_item(caption)
+	galactic_speed_select.select(1)
+	galactic_speed_select.item_selected.connect(func(index): galactic_orbit.preview_rate = [1e6,5e6,10e6][index])
+	galactic_speed_select.visible = false
+	row.add_child(galactic_speed_select)
+	reset_time_button = _button("↺  25.10.2026",_reset)
+	row.add_child(reset_time_button)
 	var help = _label("Перетаскивание — камера  ·  Колесо — зум\nПробел — пауза  ·  R — обзор  ·  H — скрыть UI",12,Color("73929f"))
 	help.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -1351,11 +1371,18 @@ func _update_readout():
 	var date = Time.get_datetime_dict_from_unix_time((sim.epoch_jd-2440587.5+sim.elapsed+sim.pending)*86400.0)
 	clock_label.text = "%02d.%02d.%04d  ·  %02d:%02d" % [date.day,date.month,date.year,date.hour,date.minute]
 	galactic_map_button.visible = galaxy
-	galactic_legend.visible = galaxy
+	galactic_legend.visible = galactic_map
+	speed_select.visible = not galactic_map
+	galactic_speed_select.visible = galactic_map
+	time_heading.text = "ГАЛАКТИЧЕСКОЕ ВРЕМЯ · ОБЗОР ОБОРОТА" if galactic_map else "ВРЕМЯ СИМУЛЯЦИИ · UTC ≈ TDB"
+	reset_time_button.text = "↺  Начало оборота" if galactic_map else "↺  25.10.2026"
+	var active_playing = galactic_orbit.preview_playing if galactic_map else playing
+	pause_button.text = "Ⅱ  Пауза" if active_playing else "▶  Продолжить"
 	if galactic_map:
-		frame_label.text = "ОРБИТА СОЛНЦА / МЛЕЧНЫЙ ПУТЬ"
+		frame_label.text = "СОЛНЕЧНАЯ СИСТЕМА / МЛЕЧНЫЙ ПУТЬ"
+		clock_label.text = "%.1f / 230 млн лет" % (galactic_orbit.preview_years/1e6)
 		title_label.text = "Орбита Солнца"
-		detail_label.text = "ГАЛАКТИЧЕСКИЙ ОБЗОР\n\nРадиус       ≈26 000 св. лет\nПериод      ≈230 млн лет\nСкорость    ≈213 км/с\n\nКруговое приближение\nМаркеры условные"
+		detail_label.text = "ГАЛАКТИЧЕСКИЙ ОБЗОР\n\nРадиус       ≈26 000 св. лет\nПериод      ≈230 млн лет\nСкорость    ≈213 км/с\n\nКруговое приближение\nСистема увеличена"
 		return
 	frame_label.text = ("ГАЛАКТИЧЕСКИЙ ПОЛЁТ" if galaxy else "ГЕЛИОЦЕНТРИЧЕСКИЙ ВИД") + "   /   " + ("РАДИУСЫ 1:1" if actual_size else "VISUAL")
 	if galaxy and not overview:

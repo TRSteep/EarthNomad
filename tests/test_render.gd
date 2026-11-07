@@ -178,10 +178,20 @@ func run():
 	if orbit_vertices.size()!=513 or orbit_vertices[0].distance_to(orbit_vertices[-1])>0.0001:
 		push_error("GPU solar orbit is not a closed curve")
 		failures += 1
+	# Verify and capture the whole system a quarter of the way around the Galaxy.
+	app.galactic_orbit.reset_preview()
+	app.galactic_orbit.advance_preview(11.5)
+	app.galactic_orbit.preview_playing = false
+	await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("res://build/galactic-system-quarter.png")
+	if app.galactic_orbit.planet_orbits.size()!=8:
+		push_error("Galactic overview is missing planetary orbit geometry")
+		failures += 1
 	app.galactic_map_button.pressed.emit()
 	await process_frame
 	await RenderingServer.frame_post_draw
-	if app.camera.cull_mask!=1 or not app.galactic_orbit.local_arc.visible:
+	if app.camera.cull_mask!=1 or app.galactic_orbit.map_root.visible:
 		push_error("Return from the orbit map fails to restore the flight scene")
 		failures += 1
 	print("RENDER: ","PASS" if failures==0 else "FAIL", " (real geometry; compressed flight; satellite paths; GPU endpoints; solar galactic orbit; UI layout; night fill)")

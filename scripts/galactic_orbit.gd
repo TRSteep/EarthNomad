@@ -1,20 +1,25 @@
 extends Node3D
-## One orbit, two scales: stable local arc and a separate galactocentric map.
+## Full galactocentric overview; local flight renders only recorded history.
 const Physics = preload("res://scripts/physics.gd")
 const ORBIT_COLOR = Color("cf8cff")
 const MAP_RADIUS = 80.0
 const MAP_LAYER = 2
-var local_arc = MeshInstance3D.new()
 var map_root = Node3D.new()
 var map_orbit = MeshInstance3D.new()
 var sun_marker: MeshInstance3D
 var direction_arrow = MeshInstance3D.new()
 var map_labels: Array[Label3D] = []
-var local_key: Array = []
+const SYSTEM_SCALE = 0.32 # Schematic units per AU, independent of the galactic scale.
+var system_root = Node3D.new()
+var planet_markers: Array[MeshInstance3D] = []
+var planet_orbits: Array[MeshInstance3D] = []
+var travelled_arc = MeshInstance3D.new()
+var preview_years = 0.0
+var preview_rate = 5e6
+var preview_playing = true
+const PERIOD_YEARS = Physics.GALACTIC_PERIOD_DAYS/365.25
 
 func _ready():
-	add_child(local_arc)
-	local_arc.material_override = line_material()
 	add_child(map_root)
 	var mesh = ImmediateMesh.new()
 	mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
@@ -37,7 +42,13 @@ func _ready():
 	map_labels[1].position = Vector3.UP*5.0
 	map_labels[2].position = map_position(PI*1.4)
 	map_root.visible = false
-	local_arc.visible = false
+	map_root.add_child(system_root)
+	map_root.add_child(travelled_arc)
+	travelled_arc.layers = MAP_LAYER
+	var trail_material = line_material()
+	trail_material.no_depth_test = true
+	trail_material.render_priority = 1
+	travelled_arc.material_override = trail_material
 
 static func map_position(phase: float) -> Vector3:
 	return Vector3(cos(phase),sin(phase)*sin(PI/3.0),sin(phase)*cos(PI/3.0))*MAP_RADIUS
@@ -77,27 +88,45 @@ func map_label(caption: String, color: Color) -> Label3D:
 	map_root.add_child(label)
 	return label
 
-func update_local(sun: Vector3, day: float, units_per_au: float, extent: float):
-	local_arc.position = sun
-	var key = [day,units_per_au,extent]
-	if key==local_key:
-		return
-	local_key = key
-	var radius = Physics.GALACTIC_RADIUS_AU*units_per_au
-	var span = minf(PI,extent/radius)
-	var phase = TAU*day/Physics.GALACTIC_PERIOD_DAYS
-	var mesh = ImmediateMesh.new()
-	mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
-	for i in range(129):
-		var angle = lerpf(-span,span,float(i)/128.0)
-		mesh.surface_set_color(Color(ORBIT_COLOR,0.85))
-		mesh.surface_add_vertex(Physics.galactic_arc_delta(angle,phase)*units_per_au)
-	mesh.surface_end()
-	local_arc.mesh = mesh
+func set_solar_state(sim, colors: Array):
+	if planet_markers.is_empty():
+		for i in range(1,9):
+			var body = marker(0.22,colors[i])
+			body.reparent(system_root)
+			planet_markers.append(body)
+			var mesh = ImmediateMesh.new()
+			mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+			for j in range(129):
+				var p = sim.kepler(i-1,sim.epoch_jd,TAU*float(j)/128.0)
+				mesh.surface_set_color(Color(colors[i],0.65))
+				mesh.surface_add_vertex(Vector3(p[0],p[1],p[2])*SYSTEM_SCALE)
+			mesh.surface_end()
+			var orbit = MeshInstance3D.new()
+			orbit.mesh = mesh
+			orbit.layers = MAP_LAYER
+			orbit.material_override = line_material()
+			system_root.add_child(orbit)
+			planet_orbits.append(orbit)
+	# Snapshot, not a 230-million-year ephemeris: common translation preserves
+	# the entire local system without numerically integrating an impossible span.
+	for i in range(1,9):
+		planet_markers[i-1].position = sim.relative_position(i,0)*SYSTEM_SCALE
+
+func advance_preview(seconds: float):
+	if preview_playing:
+		preview_years = minf(PERIOD_YEARS,preview_years+maxf(seconds,0.0)*preview_rate)
+		if preview_years>=PERIOD_YEARS:
+			preview_playing = false
+
+func reset_preview():
+	preview_years = 0.0
+	preview_playing = true
 
 func update_map(day: float, show_labels: bool):
-	var phase = TAU*day/Physics.GALACTIC_PERIOD_DAYS
+	var start_phase = TAU*day/Physics.GALACTIC_PERIOD_DAYS
+	var phase = start_phase+TAU*preview_years/PERIOD_YEARS
 	sun_marker.position = map_position(phase)
+	system_root.position = sun_marker.position
 	map_labels[0].position = sun_marker.position+Vector3.UP*5.0
 	for label in map_labels:
 		label.visible = show_labels
@@ -113,3 +142,14 @@ func update_map(day: float, show_labels: bool):
 		mesh.surface_add_vertex(point)
 	mesh.surface_end()
 	direction_arrow.mesh = mesh
+
+	travelled_arc.visible = preview_years>0.0
+	if travelled_arc.visible:
+		var progress_mesh = ImmediateMesh.new()
+		progress_mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+		var steps = maxi(1,int(ceil(512.0*preview_years/PERIOD_YEARS)))
+		for i in range(steps+1):
+			progress_mesh.surface_set_color(Color("ffd284"))
+			progress_mesh.surface_add_vertex(map_position(lerpf(start_phase,phase,float(i)/steps)))
+		progress_mesh.surface_end()
+		travelled_arc.mesh = progress_mesh
