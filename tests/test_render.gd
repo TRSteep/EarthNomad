@@ -153,6 +153,51 @@ func run():
 	await process_frame
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png("res://build/visual-controls-v0.9.0.png")
+	# Compare real layouts on an identical paused Earth tracking frame.
+	app._set_size_layout(false)
+	await process_frame
+	await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("res://build/size-panel-vertical.png")
+	print("Compact vertical panel: ",app.size_panel.size)
+	app._set_size_layout(true)
+	app.scale_grid.columns = 2
+	app._layout_scale_panel.call_deferred()
+	await process_frame
+	await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("res://build/size-panel-two-columns.png")
+	print("Two-column panel: ",app.size_panel.size)
+	app._set_size_layout(true)
+	await process_frame
+	await process_frame
+	await RenderingServer.frame_post_draw
+	root.get_texture().get_image().save_png("res://build/size-panel-flat.png")
+	print("Flat panel: ",app.size_panel.size)
+	var center_rect = Rect2(root.get_visible_rect().size*0.5-Vector2(100,100),Vector2(200,200))
+	if app.size_panel.get_global_rect().intersects(center_rect):
+		push_error("Size panel covers the center of the tracked planet")
+		failures += 1
+	if app.size_panel.get_global_rect().end.y>app.time_panel.get_global_rect().position.y:
+		push_error("Size panel overlaps the compact time bar")
+		failures += 1
+
+	if app.time_panel.size.y>70.0:
+		push_error("Simulation time bar is no longer compact")
+		failures += 1
+	var ui_root = app.size_panel.get_parent_control()
+	var original_ui_size = ui_root.size
+	ui_root.size = Vector2(1280,900)
+	app._resize_size_panel()
+	await process_frame
+	await process_frame
+	if app.scale_grid.columns!=2 or app.size_panel.size.x>684.0:
+		push_error("Size controls fail to wrap inside the narrower content area")
+		failures += 1
+	ui_root.size = original_ui_size
+	app._resize_size_panel()
+	await process_frame
+	await process_frame
 	app._activate_view("galaxy")
 	app._select(0)
 	app.distance = 240.0*app._interplanet_scale()

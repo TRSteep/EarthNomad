@@ -85,6 +85,7 @@ var title_label: Label
 var detail_label: Label
 var clock_label: Label
 var time_heading: Label
+var time_panel: PanelContainer
 var reset_time_button: Button
 var galactic_speed_select: OptionButton
 var frame_label: Label
@@ -108,6 +109,7 @@ var settings_path = SETTINGS_PATH
 var visual_preset_path = ""
 var labels_toggle: CheckButton
 var scale_heading: Label
+var scale_grid: GridContainer
 var navigation_box: VBoxContainer
 var view_buttons: Dictionary = {}
 var moons_toggle: CheckButton
@@ -115,7 +117,7 @@ var moon_path_buttons: Dictionary = {}
 var physical_mode_button: Button
 var visual_mode_button: Button
 var adjust_controls: VBoxContainer
-var distance_controls: HBoxContainer
+var distance_controls: VBoxContainer
 var compression_slider: HSlider
 var compression_label: Label
 
@@ -612,11 +614,21 @@ func _rescale_flight_overview(previous_scale: float):
 			distance *= ratio
 			target_distance *= ratio
 
+func _resize_size_panel():
+	var available = maxf(280.0,size_panel.get_parent_control().size.x-596.0)
+	_set_size_layout(available>=580.0)
+
+func _set_size_layout(flat: bool):
+	var available = maxf(280.0,size_panel.get_parent_control().size.x-596.0)
+	scale_grid.columns = (4 if available>=820.0 else 2) if flat else 1
+	size_panel.custom_minimum_size.x = minf(840.0 if flat else 520.0,available)
+	_layout_scale_panel.call_deferred()
+
 func _layout_scale_panel():
 	if not is_instance_valid(size_panel):
 		return
 	size_panel.size = size_panel.get_combined_minimum_size()
-	size_panel.position = Vector2(270,maxf(105.0,size_panel.get_parent_control().size.y-130.0-size_panel.size.y))
+	size_panel.position = Vector2(270,maxf(105.0,size_panel.get_parent_control().size.y-94.0-size_panel.size.y))
 
 func _set_moons_enabled(enabled: bool):
 	moons_enabled = enabled
@@ -1178,7 +1190,7 @@ func _build_ui():
 	galactic_caption.visible = false
 	root.add_child(galactic_caption)
 	_build_scale_controls(root)
-	root.resized.connect(_layout_scale_panel)
+	root.resized.connect(_resize_size_panel)
 	var left = _box(root,Vector2(28,112),207)
 	left.add_child(_label("ОБЪЕКТЫ  /  09",12,Color("73929f")))
 	for i in range(9):
@@ -1246,24 +1258,29 @@ func _build_ui():
 	var note = _label("SSS · CC BY 4.0 · JPL / NASA",11,Color("73929f"))
 	right.add_child(note)
 	var bottom = PanelContainer.new()
+	time_panel = bottom
 	root.add_child(bottom)
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	bottom.offset_left = 28
 	bottom.offset_right = -28
-	bottom.offset_top = -112
-	bottom.offset_bottom = -26
-	bottom.add_theme_stylebox_override("panel",_panel_style())
+	bottom.offset_top = -84
+	bottom.offset_bottom = -18
+	var time_style = _panel_style()
+	time_style.content_margin_top = 8
+	time_style.content_margin_bottom = 8
+	bottom.add_theme_stylebox_override("panel",time_style)
 	var row = HBoxContainer.new()
-	row.add_theme_constant_override("separation",20)
+	row.add_theme_constant_override("separation",12)
 	bottom.add_child(row)
 	var time_box = VBoxContainer.new()
-	time_box.custom_minimum_size.x = 310
+	time_box.custom_minimum_size.x = 280
 	row.add_child(time_box)
 	time_heading = _label("ВРЕМЯ СИМУЛЯЦИИ · UTC ≈ TDB",11,Color("73929f"))
 	time_box.add_child(time_heading)
-	clock_label = _label("",21)
+	clock_label = _label("",18)
 	time_box.add_child(clock_label)
 	pause_button = _button("Ⅱ  Пауза",_toggle_pause)
+	pause_button.custom_minimum_size.y = 44 if OS.has_feature("mobile") else 32
 	row.add_child(pause_button)
 	speed_select = OptionButton.new()
 	for caption in SPEED_LABELS:
@@ -1279,41 +1296,45 @@ func _build_ui():
 	galactic_speed_select.visible = false
 	row.add_child(galactic_speed_select)
 	reset_time_button = _button("↺  25.10.2026",_reset)
+	reset_time_button.custom_minimum_size.y = 44 if OS.has_feature("mobile") else 32
 	row.add_child(reset_time_button)
-	var help = _label("Перетаскивание — камера  ·  Колесо — зум\nПробел — пауза  ·  R — обзор  ·  H — скрыть UI",12,Color("73929f"))
+	var help = _label("Перетаскивание — камера  ·  Колесо — зум\nПробел — пауза  ·  R — обзор  ·  H — скрыть UI",11,Color("73929f"))
 	help.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	row.add_child(help)
 
-func _scale_row(parent: VBoxContainer, caption: String, value: float, kind: String):
-	var row = HBoxContainer.new()
-	row.add_theme_constant_override("separation",12)
-	parent.add_child(row)
-	var label = _label(caption,15)
-	label.custom_minimum_size.x = 85
-	row.add_child(label)
-	# Logarithmic travel gives fine control across the permitted range.
-	var slider = HSlider.new()
-	slider.min_value = log(VISUAL_SCALE_MIN)/log(2.0)
-	var maximum = SUN_SCALE_MAX if kind=="sun" else VISUAL_SCALE_MAX
-	slider.max_value = log(maximum)/log(2.0)
-	slider.step = 0.001
-	slider.value = log(value)/log(2.0)
-	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	slider.custom_minimum_size = Vector2(100,44)
-	slider.focus_mode = Control.FOCUS_NONE
-	slider.tooltip_text = "Множитель реального радиуса от ×1 до ×%d. Орбиты спутников не меняются." % int(maximum)
-	slider.value_changed.connect(func(exponent): _set_size_control(snappedf(pow(2.0,exponent),0.1),kind))
-	row.add_child(slider)
+func _scale_row(parent: Container, caption: String, value: float, kind: String):
+	var card = VBoxContainer.new()
+	card.add_theme_constant_override("separation",0)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(card)
+	var header = HBoxContainer.new()
+	card.add_child(header)
+	var label = _label(caption,14)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(label)
 	var input = SpinBox.new()
+	var maximum = SUN_SCALE_MAX if kind=="sun" else VISUAL_SCALE_MAX
 	input.min_value = VISUAL_SCALE_MIN
 	input.max_value = maximum
 	input.step = 0.1
 	input.value = value
 	input.suffix = "×"
-	input.custom_minimum_size = Vector2(128,44)
+	input.custom_minimum_size = Vector2(105,44 if OS.has_feature("mobile") else 28)
+	input.add_theme_font_size_override("font_size",14)
 	input.value_changed.connect(_set_size_control.bind(kind))
-	row.add_child(input)
+	header.add_child(input)
+	var slider = HSlider.new()
+	slider.min_value = log(VISUAL_SCALE_MIN)/log(2.0)
+	slider.max_value = log(maximum)/log(2.0)
+	slider.step = 0.001
+	slider.value = log(value)/log(2.0)
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.custom_minimum_size = Vector2(100,30 if OS.has_feature("mobile") else 18)
+	slider.focus_mode = Control.FOCUS_NONE
+	slider.tooltip_text = "Множитель реального радиуса от ×1 до ×%d. Орбиты спутников не меняются." % int(maximum)
+	slider.value_changed.connect(func(exponent): _set_size_control(snappedf(pow(2.0,exponent),0.1),kind))
+	card.add_child(slider)
 	if kind=="moons":
 		moon_scale_slider = slider
 		moon_scale_input = input
@@ -1325,47 +1346,70 @@ func _scale_row(parent: VBoxContainer, caption: String, value: float, kind: Stri
 		planet_scale_input = input
 
 func _build_scale_controls(root: Control):
-	var box = _box(root,Vector2(270,522),520)
+	var box = _box(root,Vector2(270,650),840)
 	size_panel = box.get_parent()
-	scale_heading = _label("",12,Color("7fd0cd"))
+	var style = _panel_style()
+	style.content_margin_top = 8
+	style.content_margin_bottom = 8
+	style.content_margin_left = 14
+	style.content_margin_right = 14
+	size_panel.add_theme_stylebox_override("panel",style)
+	box.add_theme_constant_override("separation",4)
+	var header = HBoxContainer.new()
+	box.add_child(header)
+	scale_heading = _label("",11,Color("7fd0cd"))
+	scale_heading.clip_text = true
 	scale_heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.add_child(scale_heading)
+	header.add_child(scale_heading)
 	var modes = HBoxContainer.new()
-	box.add_child(modes)
+	header.add_child(modes)
 	physical_mode_button = _button("1:1",_set_scale_mode.bind(true))
 	physical_mode_button.toggle_mode = true
-	physical_mode_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	physical_mode_button.custom_minimum_size = Vector2(78,44 if OS.has_feature("mobile") else 28)
 	modes.add_child(physical_mode_button)
 	visual_mode_button = _button("Visual",_set_scale_mode.bind(false))
 	visual_mode_button.toggle_mode = true
-	visual_mode_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	visual_mode_button.custom_minimum_size = physical_mode_button.custom_minimum_size
 	modes.add_child(visual_mode_button)
 	adjust_controls = VBoxContainer.new()
-	adjust_controls.add_theme_constant_override("separation",8)
 	box.add_child(adjust_controls)
-	_scale_row(adjust_controls,"Солнце",_sun_scale(),"sun")
-	_scale_row(adjust_controls,"Планеты",_planet_scale(),"planets")
-	_scale_row(adjust_controls,"Спутники",_moon_scale(),"moons")
-	distance_controls = HBoxContainer.new()
-	distance_controls.add_theme_constant_override("separation",12)
-	box.add_child(distance_controls)
-	distance_controls.add_child(_label("Сжатие расстояний",15))
+	scale_grid = GridContainer.new()
+	scale_grid.columns = 4
+	scale_grid.add_theme_constant_override("h_separation",16)
+	scale_grid.add_theme_constant_override("v_separation",4)
+	adjust_controls.add_child(scale_grid)
+	_scale_row(scale_grid,"Солнце",_sun_scale(),"sun")
+	_scale_row(scale_grid,"Планеты",_planet_scale(),"planets")
+	_scale_row(scale_grid,"Спутники",_moon_scale(),"moons")
+	distance_controls = VBoxContainer.new()
+	distance_controls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	distance_controls.add_theme_constant_override("separation",0)
+	scale_grid.add_child(distance_controls)
+	var distance_header = HBoxContainer.new()
+	distance_header.custom_minimum_size.y = 44 if OS.has_feature("mobile") else 28
+	distance_controls.add_child(distance_header)
+	var caption = _label("Расстояния",14)
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	distance_header.add_child(caption)
+	compression_label = _label("÷ 1.0",14)
+	compression_label.custom_minimum_size.x = 92
+	compression_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	distance_header.add_child(compression_label)
 	compression_slider = HSlider.new()
 	compression_slider.min_value = 1.0
 	compression_slider.max_value = MAX_DISTANCE_COMPRESSION
 	compression_slider.step = 0.1
 	compression_slider.value = 1.0
-	compression_slider.custom_minimum_size = Vector2(170,44)
+	compression_slider.custom_minimum_size = Vector2(100,30 if OS.has_feature("mobile") else 18)
 	compression_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	compression_slider.focus_mode = Control.FOCUS_NONE
 	compression_slider.tooltip_text = "Уменьшение межпланетных расстояний от 1 до 500 раз. Радиусы и локальные орбиты спутников не меняются."
 	compression_slider.value_changed.connect(_set_distance_compression)
 	distance_controls.add_child(compression_slider)
-	compression_label = _label("÷ 1.0",15)
-	compression_label.custom_minimum_size.x = 70
-	distance_controls.add_child(compression_label)
 	scale_note = _label("",12,Color("73929f"))
+	scale_note.visible = false
 	box.add_child(scale_note)
+	_resize_size_panel.call_deferred()
 
 func _update_readout():
 	var date = Time.get_datetime_dict_from_unix_time((sim.epoch_jd-2440587.5+sim.elapsed+sim.pending)*86400.0)
