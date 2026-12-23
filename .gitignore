@@ -4,3 +4,8 @@ build/*
 !build/.gitkeep
 *.tmp
 *.log
+
+# Generated Android textures and signing keys
+assets/mobile/
+*.keystore
+*.jks

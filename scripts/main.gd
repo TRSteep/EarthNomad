@@ -3,6 +3,8 @@ extends Node3D
 const Physics = preload("res://scripts/physics.gd")
 const Satellites = preload("res://scripts/satellites.gd")
 const GalacticOrbit = preload("res://scripts/galactic_orbit.gd")
+const MobileUI = preload("res://scripts/mobile_ui.gd")
+const TouchCamera = preload("res://scripts/touch_camera.gd")
 const IDS = ["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"]
 const NAMES = ["Солнце", "Меркурий", "Венера", "Земля", "Марс", "Юпитер", "Сатурн", "Уран", "Нептун"]
 const KINDS = ["ЗВЕЗДА · G2V", "КАМЕННАЯ ПЛАНЕТА", "КАМЕННАЯ ПЛАНЕТА", "НАШ ДОМ", "КАМЕННАЯ ПЛАНЕТА", "ГАЗОВЫЙ ГИГАНТ", "ГАЗОВЫЙ ГИГАНТ", "ЛЕДЯНОЙ ГИГАНТ", "ЛЕДЯНОЙ ГИГАНТ"]
@@ -28,6 +30,10 @@ const MOON_TRAIL_STEPS = 256
 const SETTINGS_PATH = "user://display.cfg"
 const SPEEDS = [0.000011574074,0.0416667,1.0,10.0,40.0,120.0]
 const SPEED_LABELS = ["Реальное время", "1 час / сек", "1 день / сек", "10 дней / сек", "40 дней / сек", "120 дней / сек"]
+var mobile_mode = false
+var mobile_ui
+var touch_camera
+var mobile_fit = 1.0
 var sim = Physics.new()
 var satellites = Satellites.new()
 var moon_nodes: Array[Node3D] = []
@@ -122,6 +128,15 @@ var compression_slider: HSlider
 var compression_label: Label
 
 func _ready():
+	mobile_mode = mobile_mode or OS.has_feature("mobile") or "--mobile-ui" in startup_args
+	touch_camera = TouchCamera.new(self)
+	if mobile_mode:
+		get_window().content_scale_size = Vector2i(412,412)
+		get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		get_tree().quit_on_go_back = false
+		Engine.max_fps = 60
+		if not OS.has_feature("mobile") and "--mobile-ui" in startup_args:
+			DisplayServer.window_set_size(Vector2i(412,892))
 	_load_display_settings()
 	settings_timer = Timer.new()
 	settings_timer.one_shot = true
@@ -140,6 +155,11 @@ func _ready():
 	add_child(moon_trail_instance)
 	add_child(galactic_orbit)
 	_build_ui()
+	if mobile_mode:
+		var desktop_root = size_panel.get_parent_control()
+		desktop_root.visible = false
+		mobile_ui = MobileUI.new(self)
+		ui.add_child(mobile_ui)
 	_select(3)
 	for argument in startup_args:
 		if argument.begins_with("--planet="):
@@ -192,11 +212,15 @@ func _build_environment():
 	add_child(camera)
 	camera.make_current()
 
+func _texture_exists(path: String) -> bool:
+	return ResourceLoader.exists(path) or (mobile_mode and ResourceLoader.exists(path.replace("res://assets/textures/","res://assets/mobile/")))
+
 func _texture(path: String) -> Texture2D:
 	if texture_cache.has(path):
 		return texture_cache[path]
-	var texture: Texture2D = load(path)
-	if OS.has_feature("mobile") and texture.get_width() > 2048:
+	var mobile_path = path.replace("res://assets/textures/","res://assets/mobile/")
+	var texture: Texture2D = load(mobile_path if mobile_mode and ResourceLoader.exists(mobile_path) else path)
+	if mobile_mode and texture.get_width() > 2048:
 		var data = texture.get_image()
 		if data.is_compressed():
 			data.decompress()
@@ -238,7 +262,7 @@ func _build_bodies():
 		var material = ShaderMaterial.new()
 		material.shader = load("res://shaders/planet.gdshader")
 		var texture_path = "res://assets/textures/%s.jpg" % IDS[i]
-		if ResourceLoader.exists(texture_path):
+		if _texture_exists(texture_path):
 			material.set_shader_parameter("surface_map", _texture(texture_path))
 		else:
 			push_error("Missing surface texture: " + texture_path)
@@ -253,7 +277,7 @@ func _build_bodies():
 			cloud.set_shader_parameter("cloud_map",_texture("res://assets/textures/8k_earth_clouds.jpg"))
 			_sphere(1.003,cloud,spin)
 			atmospheres[30] = cloud
-		if i == 2 and ResourceLoader.exists("res://assets/textures/venus_clouds.jpg"):
+		if i == 2 and _texture_exists("res://assets/textures/venus_clouds.jpg"):
 			material.set_shader_parameter("surface_map",_texture("res://assets/textures/venus_clouds.jpg"))
 		materials.append(material)
 		_sphere(1.0, material, spin)
@@ -376,7 +400,7 @@ func _select_moon(index: int):
 	_sync_scale_controls()
 	_refresh_moon_picker()
 	if not galaxy:
-		distance = _focus_radius()*4.5
+		distance = _focus_radius()*4.5*mobile_fit
 		target_distance = distance
 		var p = sim.relative_position(selected,0)
 		yaw = atan2(-p.x,-p.z)+0.55
@@ -396,7 +420,7 @@ func _satellite_system():
 	satellite_system_view = true
 	overview = false
 	_refresh_moon_picker()
-	target_distance = _system_extent()*2.8
+	target_distance = _system_extent()*2.8*mobile_fit
 	distance = target_distance
 	pitch = 0.55
 
@@ -485,7 +509,7 @@ func _read_visual_preset() -> Dictionary:
 	var config = ConfigFile.new()
 	var path = visual_preset_path
 	if path.is_empty():
-		path = "res://visual.cfg" if OS.has_feature("editor") else OS.get_executable_path().get_base_dir().path_join("visual.cfg")
+		path = "res://visual.cfg" if OS.has_feature("editor") or mobile_mode else OS.get_executable_path().get_base_dir().path_join("visual.cfg")
 	if config.load(path)!=OK:
 		config.load("res://visual.cfg")
 	return {
@@ -833,7 +857,7 @@ func _process(delta: float):
 	_update_camera(delta)
 	_update_labels()
 	trail_clock += delta
-	if (galaxy or (moons_enabled and moon_path_mode=="trails")) and trail_clock > 0.07:
+	if (galaxy or (moons_enabled and moon_path_mode=="trails")) and trail_clock > (0.18 if mobile_mode else 0.07):
 		_refresh_paths()
 		trail_clock = 0.0
 	_update_readout()
@@ -911,6 +935,8 @@ func _update_labels():
 		var label = moon_labels[i]
 		_place_label(label,moon_nodes[i].position,_moon_radius(i))
 		label.visible = labels_enabled and i!=selected_moon and moon_nodes[i].visible and camera.is_position_in_frustum(moon_nodes[i].position)
+		if mobile_mode and not overview and not galaxy and int(satellites.data[i].parent)!=selected:
+			label.visible = false
 		if not label.visible:
 			continue
 		var point = camera.unproject_position(label.position)
@@ -932,7 +958,7 @@ func _select(index: int):
 	_sync_scale_controls()
 	_refresh_moon_picker()
 	if not galaxy:
-		target_distance = _radius(index)*(7.5 if index==7 else (7.0 if index==6 else 4.4))
+		target_distance = _radius(index)*(7.5 if index==7 else (7.0 if index==6 else 4.4))*mobile_fit
 		distance = target_distance
 		var p = sim.position(index)-sim.position(0)
 		yaw = atan2(-p.x,-p.z) + 0.55 if index != 0 else 0.5
@@ -950,7 +976,7 @@ func _set_overview():
 	satellite_system_view = false
 	_refresh_moon_picker()
 	_sync_scale_controls()
-	target_distance = (2000.0 if galaxy else (95.0 if view_mode=="inner" else 1750.0))*_interplanet_scale()
+	target_distance = (2000.0 if galaxy else (95.0 if view_mode=="inner" else 1750.0))*_interplanet_scale()*mobile_fit
 	pitch = 0.42 if galaxy else 0.85
 	yaw = 1.05 if galaxy else 0.3
 	for button in select_buttons:
@@ -985,8 +1011,8 @@ func _toggle_galactic_map():
 	_set_galactic_map(not galactic_map)
 
 func _fit_galactic_map():
-	distance = 280.0
-	target_distance = 280.0
+	distance = 280.0*mobile_fit
+	target_distance = 280.0*mobile_fit
 	yaw = 0.25
 	pitch = 0.55
 
@@ -1052,7 +1078,7 @@ func _toggle_pause():
 
 func _zoom(factor: float):
 	if galactic_map:
-		target_distance = clampf(target_distance*factor,100.0,700.0)
+		target_distance = clampf(target_distance*factor,100.0*mobile_fit,700.0*mobile_fit)
 		return
 	var lower = 8.0*_interplanet_scale() if overview else _focus_radius()*2.0
 	var upper = 3500.0 if overview else maxf(3500.0,_focus_radius()*100.0)
@@ -1060,7 +1086,61 @@ func _zoom(factor: float):
 		upper = maxf(upper,_system_extent()*8.0)
 	target_distance = clampf(target_distance*factor,lower,upper)
 
+func _update_mobile_fit(view_size: Vector2):
+	if not mobile_mode or view_size.x<1.0:
+		return
+	var factor = maxf(1.0,view_size.y/view_size.x)
+	var ratio = factor/mobile_fit
+	mobile_fit = factor
+	distance *= ratio
+	target_distance *= ratio
+	if galactic_map:
+		flight_camera.distance *= ratio
+		flight_camera.target_distance *= ratio
+
+func _mobile_refocus():
+	if galactic_map:
+		_fit_galactic_map()
+	elif overview:
+		_set_overview()
+	elif selected_moon>=0:
+		_select_moon(selected_moon)
+	else:
+		_select(selected)
+	if galaxy and not galactic_map and not overview:
+		distance = _focus_radius()*4.5*mobile_fit
+		target_distance = distance
+	_update_bodies()
+	_update_camera(1.0)
+
+func _input(event: InputEvent):
+	if not mobile_mode or not is_instance_valid(mobile_ui):
+		return
+	if event is InputEventScreenTouch:
+		if not event.pressed:
+			touch_camera.finish(event)
+		elif not mobile_ui.covers(event.position):
+			touch_camera.handle(event)
+	elif event is InputEventScreenDrag:
+		touch_camera.handle(event)
+	elif event is InputEventMagnifyGesture and touch_camera.points.size()>=2:
+		# Android's gesture detector reports scale instead of two-pointer drags.
+		if event.factor>0.0:
+			_zoom(1.0/event.factor)
+
+func _notification(what: int):
+	if not mobile_mode or not is_instance_valid(mobile_ui):
+		return
+	if what==NOTIFICATION_WM_GO_BACK_REQUEST:
+		mobile_ui.back()
+	elif what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+		touch_camera.clear()
+		playing = false
+		galactic_orbit.preview_playing = false
+
 func _unhandled_input(event: InputEvent):
+	if mobile_mode and (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		return
 	if (event is InputEventMouseMotion or event is InputEventMouseButton) and event.device == -1:
 		return
 	if event is InputEventMouseMotion and (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)):
