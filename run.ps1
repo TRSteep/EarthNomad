@@ -19,6 +19,8 @@ if ($Test) {
     & $engine --headless --path . --script tests/test_galactic_orbit.gd
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $engine --headless --path . --script tests/test_mobile.gd
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $engine --headless --path . --script tests/test_trail_motion.gd
 } elseif ($RenderTest) {
     & $engine --path . --script tests/test_render.gd
 } elseif ($Build) {

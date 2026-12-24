@@ -57,6 +57,10 @@ var moon_trail_key: Array = []
 var history: Array = []
 var last_sample = 0.0
 var trail_clock = 0.0
+var trail_frame: Dictionary = {}
+var moon_trail_frame: Dictionary = {}
+var trail_materials: Array[ShaderMaterial] = []
+var moon_trail_materials: Array[ShaderMaterial] = []
 var camera = Camera3D.new()
 var galactic_orbit = GalacticOrbit.new()
 var galactic_map = false
@@ -723,10 +727,13 @@ func _update_bodies():
 	_update_moons()
 
 func _record_history():
-	history.append({"day":sim.elapsed,"p":sim.p.duplicate(),"v":sim.v.duplicate()})
+	history.append(_history_sample(sim))
 	if history.size() > 1200:
 		history.pop_front()
 	last_sample = sim.elapsed
+
+func _history_sample(state) -> Dictionary:
+	return {"day":state.elapsed,"p":state.p.duplicate(),"v":state.v.duplicate(),"earth_offset":satellites.position_km(0,sim.epoch_jd+state.elapsed)*(KM_TO_SCENE*0.0121505856)}
 
 func _seed_history():
 	if history.size() > 10:
@@ -740,7 +747,7 @@ func _seed_history():
 	for j in range(240):
 		for k in range(8):
 			past.step(-Physics.STEP)
-		history.push_front({"day":past.elapsed,"p":past.p.duplicate(),"v":past.v.duplicate()})
+		history.push_front(_history_sample(past))
 	_record_history()
 	_draw_trails()
 
@@ -748,19 +755,83 @@ func _draw_trails():
 	if history.size() < 2:
 		return
 	var mesh = ImmediateMesh.new()
+	trail_frame = _capture_trail_frame()
+	trail_instance.position = Vector3.ZERO
+	trail_materials.clear()
+	# Galactic displacement is common to all nine bodies. Evaluate each sample
+	# once; the time-invariant lunar barycentre correction is cached on capture.
+	var shifts = PackedVector3Array()
+	var earth_offsets = PackedVector3Array()
+	var alpha = PackedFloat32Array()
+	for j in range(history.size()):
+		var sample: Dictionary = history[j]
+		shifts.append(_galactic_delta(sample.day,trail_frame.day) if galaxy else Vector3.ZERO)
+		earth_offsets.append(sample.earth_offset)
+		alpha.append(lerpf(0.04,0.75,float(j)/history.size()))
+	var origin: PackedFloat64Array = trail_frame.origin
 	for i in range(9):
-		mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+		var material = _trajectory_material()
+		trail_materials.append(material)
+		mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP,material)
+		mesh.surface_set_uv(Vector2.ZERO)
 		for j in range(history.size()):
 			var point: Dictionary = history[j]
 			var p: PackedFloat64Array = point.p
-			var pos = _trajectory_point(i,point.day,_relative_sample_position(i,p))
-			mesh.surface_set_color(Color(COLORS[i],lerpf(0.04,0.75,float(j)/history.size())))
+			var index = i*3
+			var pos = (Vector3(p[index]-origin[0],p[index+1]-origin[1],p[index+2]-origin[2])+shifts[j])*trail_frame.scale
+			if i==3:
+				pos -= earth_offsets[j]
+			mesh.surface_set_color(Color(COLORS[i],alpha[j]))
 			mesh.surface_add_vertex(pos)
 		mesh.surface_set_color(Color(COLORS[i],0.8))
+		mesh.surface_set_uv(Vector2.RIGHT)
 		mesh.surface_add_vertex(bodies[i].position)
 		mesh.surface_end()
 	trail_instance.mesh = mesh
-	trail_instance.material_override = _line_material()
+	trail_instance.material_override = null
+	_update_trail_frame(trail_instance,trail_frame,trail_materials,bodies)
+
+func _trajectory_material() -> ShaderMaterial:
+	var material = ShaderMaterial.new()
+	material.shader = preload("res://shaders/trajectory.gdshader")
+	return material
+
+func _capture_trail_frame() -> Dictionary:
+	var origin = (0 if overview else selected)*3
+	var position = PackedFloat64Array()
+	for k in range(3):
+		position.append(sim.p[origin+k]+sim.v[origin+k]*sim.pending)
+	return {"day":sim.elapsed+sim.pending,"origin":position,"galaxy":galaxy,"scale":SCALE*_interplanet_scale()}
+
+func _update_trail_frame(instance: MeshInstance3D, frame: Dictionary, tips: Array[ShaderMaterial], nodes: Array[Node3D]):
+	if frame.is_empty() or instance.mesh==null:
+		return
+	var origin = (0 if overview else selected)*3
+	var translation = Vector3.ZERO
+	for k in range(3):
+		# Difference in float64 before crossing the Vector3 rendering boundary.
+		translation[k] = frame.origin[k]-(sim.p[origin+k]+sim.v[origin+k]*sim.pending)
+	if frame.galaxy:
+		translation += _galactic_delta(frame.day,sim.elapsed+sim.pending)
+	instance.position = translation*frame.scale
+	var bounds = instance.mesh.get_aabb()
+	for i in range(tips.size()):
+		var endpoint = nodes[i].position-instance.position
+		tips[i].set_shader_parameter("tip_position",endpoint)
+		bounds = bounds.expand(endpoint)
+	# Shader-driven vertices must also be included in CPU visibility culling.
+	instance.custom_aabb = bounds.grow(0.000001)
+
+func _update_trail_frames():
+	if galaxy:
+		_update_trail_frame(trail_instance,trail_frame,trail_materials,bodies)
+	if moons_enabled and moon_path_mode=="trails":
+		_update_trail_frame(moon_trail_instance,moon_trail_frame,moon_trail_materials,moon_nodes)
+
+func _galactic_delta(day: float, reference_day: float) -> Vector3:
+	# Evaluate a short chord directly instead of subtracting large float32
+	# galactic offsets after years of fast-forward playback.
+	return Physics.galactic_arc_delta(TAU*(day-reference_day)/Physics.GALACTIC_PERIOD_DAYS,TAU*reference_day/Physics.GALACTIC_PERIOD_DAYS)
 
 func _relative_sample_position(body: int, positions: PackedFloat64Array) -> Vector3:
 	var origin = (0 if overview else selected)*3
@@ -771,7 +842,7 @@ func _relative_sample_position(body: int, positions: PackedFloat64Array) -> Vect
 	return relative
 
 func _trajectory_point(body: int, day: float, relative_au: Vector3) -> Vector3:
-	var shift = Physics.galactic_offset(day)-Physics.galactic_offset(sim.elapsed+sim.pending) if galaxy else Vector3.ZERO
+	var shift = _galactic_delta(day,sim.elapsed+sim.pending) if galaxy else Vector3.ZERO
 	# Compress every component of the system's flight, preserving the shape of its
 	# helices. Local satellite offsets remain in real km, as in the live scene.
 	var point = (relative_au+shift)*(SCALE*_interplanet_scale())
@@ -825,21 +896,29 @@ func _draw_moon_trails():
 		return
 	moon_trail_key = key
 	var mesh = ImmediateMesh.new()
+	moon_trail_frame = _capture_trail_frame()
+	moon_trail_instance.position = Vector3.ZERO
+	moon_trail_materials.clear()
 	for i in range(moon_nodes.size()):
 		var begin = maxf(history[0].day,now-satellites.data[i].period_days*MOON_TRAIL_PERIODS)
 		var previous = _moon_trajectory_point(i,begin)
-		mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+		var material = _trajectory_material()
+		moon_trail_materials.append(material)
+		mesh.surface_begin(Mesh.PRIMITIVE_LINES,material)
 		for j in range(MOON_TRAIL_STEPS):
 			var progress = float(j+1)/MOON_TRAIL_STEPS
 			var next = _moon_trajectory_point(i,lerpf(begin,now,progress))
 			mesh.surface_set_color(Color(0.50,0.74,0.87,lerpf(0.08,0.65,float(j)/MOON_TRAIL_STEPS)))
+			mesh.surface_set_uv(Vector2.ZERO)
 			mesh.surface_add_vertex(previous)
 			mesh.surface_set_color(Color(0.50,0.74,0.87,lerpf(0.08,0.65,progress)))
+			mesh.surface_set_uv(Vector2.RIGHT if j==MOON_TRAIL_STEPS-1 else Vector2.ZERO)
 			mesh.surface_add_vertex(next if j==MOON_TRAIL_STEPS-1 else previous.lerp(next,0.58))
 			previous = next
 		mesh.surface_end()
 	moon_trail_instance.mesh = mesh
-	moon_trail_instance.material_override = _line_material()
+	moon_trail_instance.material_override = null
+	_update_trail_frame(moon_trail_instance,moon_trail_frame,moon_trail_materials,moon_nodes)
 
 func _process(delta: float):
 	if galactic_map:
@@ -854,6 +933,7 @@ func _process(delta: float):
 			if sim.elapsed - last_sample >= 2.0:
 				_record_history()
 	_update_bodies()
+	_update_trail_frames()
 	_update_camera(delta)
 	_update_labels()
 	trail_clock += delta

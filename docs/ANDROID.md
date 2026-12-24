@@ -1,8 +1,8 @@
 # EarthNomad для Android
 
-Отдельный релиз: [v0.11.0-android](https://github.com/TRSteep/EarthNomad/releases/tag/v0.11.0-android). Ветка исходников: `codex/android-mobile`.
+Отдельный релиз: [v0.11.1-android](https://github.com/TRSteep/EarthNomad/releases/tag/v0.11.1-android). Ветка исходников: `codex/android-mobile`.
 
-Скачайте `EarthNomad-0.11.0-Android.apk` на телефон и откройте его установщиком Android. При запросе разрешите установку этому браузеру/файловому менеджеру. APK подписан постоянным локальным ключом EarthNomad. Google Play в эту поставку не входит.
+Скачайте `EarthNomad-0.11.1-Android.apk` на телефон и откройте его установщиком Android. При запросе разрешите установку этому браузеру/файловому менеджеру. APK подписан постоянным локальным ключом EarthNomad. Google Play в эту поставку не входит.
 
 Требования пакета: Android 7.0+ (API 24), 64-битный ARM или x86_64, OpenGL ES 3.0. Совместимость каждого телефона и частота кадров зависят от его GPU и памяти; физический телефон в этой сессии не подключён. Все текстуры и данные встроены, разрешений INTERNET и доступа к файлам не запрашивается.
 
@@ -58,3 +58,5 @@ adb shell am instrument -w org.earthnomad.gesturetest/org.earthnomad.gesturetest
 ![Android: портретный режим](images/android-portrait.png)
 
 ![Android: галактический обзор](images/android-galactic-overview.png)
+
+В v0.11.1 исправлены рывки галактических следов: [описание и покадровые проверки](TRAIL_SMOOTHING.md). Подпись сохранена; APK устанавливается как обновление v0.11.0.
